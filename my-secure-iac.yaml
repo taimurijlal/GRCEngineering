@@ -1,0 +1,176 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'Secure, self-contained CloudFormation template creating VPC, subnet, internet gateway, route table, security group, key pair, and EC2 instance with encrypted EBS volume'
+
+# ============================================================================
+# VPC and Networking Resources
+# ============================================================================
+
+Resources:
+  # VPC: Creates an isolated network environment
+  VPC:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.0.0.0/16
+      EnableDnsHostnames: true
+      EnableDnsSupport: true
+      Tags:
+        - Key: Name
+          Value: SecureVPC
+
+  # Public Subnet: Subnet with internet access for the EC2 instance
+  PublicSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: 10.0.0.0/24
+      AvailabilityZone: !Select [0, !GetAZs '']
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: PublicSubnet
+
+  # Internet Gateway: Provides internet connectivity to the VPC
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - Key: Name
+          Value: SecureIGW
+
+  # Attach Internet Gateway to VPC
+  InternetGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      InternetGatewayId: !Ref InternetGateway
+      VpcId: !Ref VPC
+
+  # Route Table: Defines routing rules for the subnet
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VPC
+      Tags:
+        - Key: Name
+          Value: PublicRouteTable
+
+  # Default Route: Routes all internet traffic (0.0.0.0/0) through the Internet Gateway
+  DefaultPublicRoute:
+    Type: AWS::EC2::Route
+    DependsOn: InternetGatewayAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  # Associate Route Table with Subnet
+  PublicSubnetRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnet
+      RouteTableId: !Ref PublicRouteTable
+
+  # Security Group: Controls inbound and outbound traffic
+  InstanceSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: SecureInstanceSG
+      GroupDescription: Security group for EC2 instance with SSH access restricted to corporate CIDR
+      VpcId: !Ref VPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          CidrIp: 203.0.113.0/24
+          Description: SSH access from corporate network
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          CidrIp: 0.0.0.0/0
+          Description: Allow all outbound traffic
+      Tags:
+        - Key: Name
+          Value: SecureInstanceSG
+
+  # ============================================================================
+  # EC2 Key Pair
+  # ============================================================================
+
+  # EC2 Key Pair: Automatically generates a key pair for SSH access
+  EC2KeyPair:
+    Type: AWS::EC2::KeyPair
+    Properties:
+      KeyName: secure-instance-keypair
+      KeyType: rsa
+      KeyFormat: pem
+
+  # ============================================================================
+  # EC2 Instance
+  # ============================================================================
+
+  # EC2 Instance: Secure Linux instance with encrypted EBS volume
+  SecureEC2Instance:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Sub '{{resolve:ssm:/aws/service/ami-amazon-linux-latest/amzn2-ami-hvm-x86_64-gp2}}'
+      InstanceType: t3.micro
+      KeyName: !Ref EC2KeyPair
+      SubnetId: !Ref PublicSubnet
+      SecurityGroupIds:
+        - !Ref InstanceSecurityGroup
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            VolumeSize: 8
+            VolumeType: gp3
+            Encrypted: true
+            DeleteOnTermination: true
+      Tags:
+        - Key: Name
+          Value: SecureEC2Instance
+        - Key: Owner
+          Value: InfrastructureTeam
+        - Key: DataClassification
+          Value: Internal
+        - Key: ComplianceStatus
+          Value: Compliant
+
+# ============================================================================
+# Outputs
+# ============================================================================
+
+Outputs:
+  InstanceId:
+    Description: The EC2 instance ID
+    Value: !Ref SecureEC2Instance
+    Export:
+      Name: !Sub '${AWS::StackName}-InstanceId'
+
+  PublicIP:
+    Description: The public IP address of the EC2 instance
+    Value: !GetAtt SecureEC2Instance.PublicIp
+    Export:
+      Name: !Sub '${AWS::StackName}-PublicIP'
+
+  PrivateIP:
+    Description: The private IP address of the EC2 instance
+    Value: !GetAtt SecureEC2Instance.PrivateIp
+    Export:
+      Name: !Sub '${AWS::StackName}-PrivateIP'
+
+  SubnetId:
+    Description: The ID of the public subnet
+    Value: !Ref PublicSubnet
+    Export:
+      Name: !Sub '${AWS::StackName}-SubnetId'
+
+  VPCId:
+    Description: The ID of the VPC
+    Value: !Ref VPC
+    Export:
+      Name: !Sub '${AWS::StackName}-VPCId'
+
+  KeyPairName:
+    Description: The name of the EC2 key pair
+    Value: !Ref EC2KeyPair
+    Export:
+      Name: !Sub '${AWS::StackName}-KeyPairName'
+
